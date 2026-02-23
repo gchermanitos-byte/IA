@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Infinix0 Studio</title>
+  <style>
+    body{font-family:Arial,Helvetica,sans-serif;margin:0;padding:0;display:flex;height:100vh}
+    #sidebar{width:300px;border-right:1px solid #ddd;padding:12px;box-sizing:border-box;overflow:auto}
+    #main{flex:1;padding:12px;display:flex;flex-direction:column}
+    textarea{width:100%;height:60vh;font-family:monospace;box-sizing:border-box}
+    .file{cursor:pointer;padding:4px;border-bottom:1px solid #f0f0f0}
+    .btn{padding:6px 10px;margin:4px;background:#0b74de;color:white;border:none;cursor:pointer}
+    .small{font-size:13px;padding:4px}
+    #errors{background:#fff3f3;border:1px solid #f5c2c2;padding:8px;margin-top:8px}
+  </style>
+</head>
+<body>
+  <div id="sidebar">
+    <h3>Infinix0 Studio</h3>
+    <div>
+      <input id="authUser" placeholder="usuario" />
+      <input id="authPass" placeholder="contraseña" type="password" />
+      <div style="margin-top:6px">
+        <button id="registerBtn" class="btn small">Crear cuenta</button>
+        <button id="loginBtn" class="btn small">Iniciar sesión</button>
+        <button id="helpBtn" class="btn small">Ayuda (recuperar)</button>
+      </div>
+      <div id="loggedInfo" style="margin-top:6px;font-size:13px;color:#333"></div>
+    </div>
+    <hr />
+    <div>
+      <input id="projName" placeholder="nombre proyecto" />
+      <button id="createProj" class="btn small">Crear proyecto</button>
+    </div>
+    <hr />
+    <div>
+      <label>Subir ZIP (juego):</label><br/>
+      <input type="file" id="zipFile" accept=".zip" />
+      <button id="uploadZip" class="btn small">Subir ZIP</button>
+    </div>
+    <hr />
+    <div>
+      <button id="listFiles" class="btn small">Listar archivos</button>
+      <div id="filesList"></div>
+    </div>
+  </div>
+  <div id="main">
+    <div style="margin-bottom:8px">
+      <button id="saveFile" class="btn small">Guardar archivo</button>
+      <button id="lintBtn" class="btn small">Comprobar (mini asistente)</button>
+      <select id="fileType" class="small"><option value="auto">Auto</option><option value="html">HTML</option><option value="js">JS</option></select>
+    </div>
+    <textarea id="editor" placeholder="Selecciona un archivo...">// archivo vacio</textarea>
+    <div id="errors"></div>
+  </div>
+
+  <script>
+    const API = 'http://localhost:3000';
+    let currentProj = '';
+    let currentPath = '';
+
+    document.getElementById('createProj').onclick = async ()=>{
+      const name = document.getElementById('projName').value.trim();
+      if(!name){alert('Pon un nombre');return}
+      const r = await fetch(API+'/projects/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+      const j = await r.json();
+      if(j.ok){ currentProj = name; alert('Proyecto creado: '+name); }
+      else alert(JSON.stringify(j));
+    };
+
+    document.getElementById('registerBtn').onclick = async ()=>{
+      const username = document.getElementById('authUser').value.trim();
+      const password = document.getElementById('authPass').value;
+      if(!username || !password){ alert('usuario y contraseña requeridos'); return }
+      const helpHint = prompt('Texto de ayuda/recordatorio (opcional)');
+      const r = await fetch(API+'/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password,helpHint})});
+      const j = await r.json();
+      if(j.ok) alert('Cuenta creada'); else alert(JSON.stringify(j));
+    };
+
+    document.getElementById('loginBtn').onclick = async ()=>{
+      const username = document.getElementById('authUser').value.trim();
+      const password = document.getElementById('authPass').value;
+      if(!username || !password){ alert('usuario y contraseña requeridos'); return }
+      const r = await fetch(API+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})});
+      const j = await r.json();
+      if(j.ok){ localStorage.setItem('infinix0_token', j.token); localStorage.setItem('infinix0_user', j.username); document.getElementById('loggedInfo').textContent = 'Conectado: '+j.username; alert('Login correcto'); }
+      else alert(JSON.stringify(j));
+    };
+
+    document.getElementById('helpBtn').onclick = async ()=>{
+      const username = document.getElementById('authUser').value.trim();
+      if(!username){ alert('Introduce usuario para recuperar'); return }
+      const r = await fetch(API+`/auth/help?username=${encodeURIComponent(username)}`);
+      const j = await r.json();
+      if(j.ok){ if(j.helpHint) alert('Pista: '+j.helpHint); else alert('No se encontró pista para ese usuario'); }
+      else alert(JSON.stringify(j));
+    };
+
+    document.getElementById('uploadZip').onclick = async ()=>{
+      if(!currentProj){alert('Crea o selecciona un proyecto');return}
+      const f = document.getElementById('zipFile').files[0];
+      if(!f){alert('Selecciona zip');return}
+      const fd = new FormData(); fd.append('zip', f);
+      const r = await fetch(API+`/projects/${currentProj}/upload-zip`,{method:'POST',body:fd});
+      const j = await r.json();
+      if(j.ok) alert('ZIP subido y extraído'); else alert(JSON.stringify(j));
+    };
+
+    document.getElementById('listFiles').onclick = async ()=>{
+      if(!currentProj){alert('Crea o selecciona un proyecto');return}
+      const r = await fetch(API+`/projects/${currentProj}/files`);
+      const j = await r.json();
+      if(!j.ok){alert(JSON.stringify(j));return}
+      const el = document.getElementById('filesList'); el.innerHTML='';
+      j.files.forEach(it=>{
+        const d = document.createElement('div'); d.className='file'; d.textContent = (it.type==='dir'? '📁 ':'📄 ')+it.path;
+        d.onclick = ()=> loadFile(it);
+        el.appendChild(d);
+      });
+    };
+
+    async function loadFile(it){
+      if(it.type!=='file') return;
+      const r = await fetch(API+`/projects/${currentProj}/file?path=${encodeURIComponent(it.path)}`);
+      const j = await r.json();
+      if(j.ok){ document.getElementById('editor').value = j.content; currentPath = it.path; }
+      else alert(JSON.stringify(j));
+    }
+
+    document.getElementById('saveFile').onclick = async ()=>{
+      if(!currentProj){alert('Proyecto no seleccionado');return}
+      const content = document.getElementById('editor').value;
+      let pathToSave = currentPath;
+      if(!pathToSave){ pathToSave = prompt('Ruta donde guardar (ej: index.html)'); if(!pathToSave) return; }
+      const r = await fetch(API+`/projects/${currentProj}/save-file`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path: pathToSave, content})});
+      const j = await r.json();
+      if(j.ok) { alert('Guardado'); currentPath = pathToSave; }
+      else alert(JSON.stringify(j));
+    };
+
+    document.getElementById('lintBtn').onclick = async ()=>{
+      const content = document.getElementById('editor').value;
+      let type = document.getElementById('fileType').value;
+      if(type==='auto'){
+        const ext = (currentPath||'').split('.').pop().toLowerCase();
+        if(ext==='js') type='js'; else if(ext==='html' || ext==='htm') type='html'; else type='unknown';
+      }
+      const r = await fetch(API+'/lint',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content, type})});
+      const j = await r.json();
+      const out = document.getElementById('errors');
+      out.innerHTML='';
+      if(j.errors && j.errors.length){
+        j.errors.forEach(e=>{
+          const d = document.createElement('div'); d.textContent = (e.message || JSON.stringify(e)); out.appendChild(d);
+        });
+      } else if(j.warnings){
+        j.warnings.forEach(w=>{ const d=document.createElement('div'); d.textContent = 'Aviso: '+w; out.appendChild(d); });
+      } else {
+        out.textContent = 'No se encontraron errores.';
+      }
+    };
+  </script>
+</body>
+</html>
