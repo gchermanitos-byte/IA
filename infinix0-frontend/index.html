@@ -51,7 +51,7 @@
       <button id="lintBtn" class="btn small">Comprobar (mini asistente)</button>
       <select id="fileType" class="small"><option value="auto">Auto</option><option value="html">HTML</option><option value="js">JS</option></select>
     </div>
-    <textarea id="editor" placeholder="Selecciona un archivo...">// archivo vacio</textarea>
+    <div id="editor" style="height:60vh;border:1px solid #ddd">// archivo vacio</div>
     <div id="errors"></div>
   </div>
 
@@ -63,11 +63,26 @@
     document.getElementById('createProj').onclick = async ()=>{
       const name = document.getElementById('projName').value.trim();
       if(!name){alert('Pon un nombre');return}
-      const r = await fetch(API+'/projects/create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+      const headers = {'Content-Type':'application/json'};
+      const token = localStorage.getItem('infinix0_token');
+      if(token) headers['Authorization'] = 'Bearer '+token;
+      const r = await fetch(API+'/projects/create-auth',{method:'POST',headers,body:JSON.stringify({name})});
       const j = await r.json();
       if(j.ok){ currentProj = name; alert('Proyecto creado: '+name); }
       else alert(JSON.stringify(j));
     };
+
+    // Monaco integration (optional). Falls back to simple div editor.
+    (function loadMonaco(){
+      const loader = document.createElement('script'); loader.src='https://unpkg.com/monaco-editor@0.39.0/min/vs/loader.js'; loader.onload = ()=>{
+        try{
+          require.config({ paths: { 'vs': 'https://unpkg.com/monaco-editor@0.39.0/min/vs' } });
+          require(['vs/editor/editor.main'], function() {
+            window.monacoEditor = monaco.editor.create(document.getElementById('editor'), { value: '// archivo vacio', language: 'javascript', automaticLayout:true });
+          });
+        }catch(e){ console.warn('Monaco load failed', e); }
+      }; document.head.appendChild(loader);
+    })();
 
     document.getElementById('registerBtn').onclick = async ()=>{
       const username = document.getElementById('authUser').value.trim();
@@ -103,14 +118,18 @@
       const f = document.getElementById('zipFile').files[0];
       if(!f){alert('Selecciona zip');return}
       const fd = new FormData(); fd.append('zip', f);
-      const r = await fetch(API+`/projects/${currentProj}/upload-zip`,{method:'POST',body:fd});
+      const token = localStorage.getItem('infinix0_token');
+      const headers = token ? { 'Authorization': 'Bearer '+token } : {};
+      const r = await fetch(API+`/projects/${currentProj}/upload-zip`,{method:'POST',body:fd, headers});
       const j = await r.json();
       if(j.ok) alert('ZIP subido y extraído'); else alert(JSON.stringify(j));
     };
 
     document.getElementById('listFiles').onclick = async ()=>{
       if(!currentProj){alert('Crea o selecciona un proyecto');return}
-      const r = await fetch(API+`/projects/${currentProj}/files`);
+      const token = localStorage.getItem('infinix0_token');
+      const headers = token ? { 'Authorization': 'Bearer '+token } : {};
+      const r = await fetch(API+`/projects/${currentProj}/files`, { headers });
       const j = await r.json();
       if(!j.ok){alert(JSON.stringify(j));return}
       const el = document.getElementById('filesList'); el.innerHTML='';
@@ -123,25 +142,57 @@
 
     async function loadFile(it){
       if(it.type!=='file') return;
-      const r = await fetch(API+`/projects/${currentProj}/file?path=${encodeURIComponent(it.path)}`);
+      const token = localStorage.getItem('infinix0_token');
+      const headers = token ? { 'Authorization': 'Bearer '+token } : {};
+      const r = await fetch(API+`/projects/${currentProj}/file?path=${encodeURIComponent(it.path)}`, { headers });
       const j = await r.json();
-      if(j.ok){ document.getElementById('editor').value = j.content; currentPath = it.path; }
+      if(j.ok){ if(window.monacoEditor) window.monacoEditor.setValue(j.content); else document.getElementById('editor').textContent = j.content; currentPath = it.path; }
       else alert(JSON.stringify(j));
     }
 
     document.getElementById('saveFile').onclick = async ()=>{
       if(!currentProj){alert('Proyecto no seleccionado');return}
-      const content = document.getElementById('editor').value;
+      const content = (window.monacoEditor ? window.monacoEditor.getValue() : document.getElementById('editor').textContent);
       let pathToSave = currentPath;
       if(!pathToSave){ pathToSave = prompt('Ruta donde guardar (ej: index.html)'); if(!pathToSave) return; }
-      const r = await fetch(API+`/projects/${currentProj}/save-file`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path: pathToSave, content})});
+      const token = localStorage.getItem('infinix0_token');
+      const headers = {'Content-Type':'application/json'};
+      if(token) headers['Authorization'] = 'Bearer '+token;
+      const r = await fetch(API+`/projects/${currentProj}/save-file`,{method:'POST',headers,body:JSON.stringify({path: pathToSave, content})});
       const j = await r.json();
       if(j.ok) { alert('Guardado'); currentPath = pathToSave; }
       else alert(JSON.stringify(j));
     };
 
+    // Password reset UI
+    const resetReqBtn = document.createElement('button'); resetReqBtn.className='btn small'; resetReqBtn.textContent='Pedir código reset';
+    const resetDoBtn = document.createElement('button'); resetDoBtn.className='btn small'; resetDoBtn.textContent='Restablecer contraseña';
+    const side = document.getElementById('sidebar');
+    side.appendChild(document.createElement('hr'));
+    side.appendChild(resetReqBtn);
+    side.appendChild(resetDoBtn);
+
+    resetReqBtn.onclick = async ()=>{
+      const username = document.getElementById('authUser').value.trim();
+      if(!username) return alert('Introduce usuario');
+      const r = await fetch(API+'/auth/request-reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username})});
+      const j = await r.json();
+      if(j.ok){ alert('Código (dev): '+j.resetCode+' — expira: '+new Date(j.expiresAt).toLocaleString()); }
+      else alert(JSON.stringify(j));
+    };
+
+    resetDoBtn.onclick = async ()=>{
+      const username = document.getElementById('authUser').value.trim();
+      const code = prompt('Código recibido');
+      const np = prompt('Nueva contraseña');
+      if(!username||!code||!np) return;
+      const r = await fetch(API+'/auth/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,code,newPassword:np})});
+      const j = await r.json();
+      if(j.ok) alert('Contraseña restablecida'); else alert(JSON.stringify(j));
+    };
+
     document.getElementById('lintBtn').onclick = async ()=>{
-      const content = document.getElementById('editor').value;
+      const content = (window.monacoEditor ? window.monacoEditor.getValue() : document.getElementById('editor').textContent);
       let type = document.getElementById('fileType').value;
       if(type==='auto'){
         const ext = (currentPath||'').split('.').pop().toLowerCase();

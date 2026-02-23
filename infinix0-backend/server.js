@@ -33,6 +33,12 @@ async function writeUsers(obj) {
   await fsp.writeFile(USERS_FILE, JSON.stringify(obj, null, 2), 'utf8');
 }
 
+const PROJECTS_FILE = path.join(__dirname, 'projects.json');
+if (!fs.existsSync(PROJECTS_FILE)) fs.writeFileSync(PROJECTS_FILE, JSON.stringify({}), 'utf8');
+
+async function readProjects() { try { const raw = await fsp.readFile(PROJECTS_FILE,'utf8'); return JSON.parse(raw||'{}'); } catch(e){ return {}; } }
+async function writeProjects(obj) { await fsp.writeFile(PROJECTS_FILE, JSON.stringify(obj,null,2),'utf8'); }
+
 const upload = multer({ dest: path.join(__dirname, 'tmp') });
 
 function safeJoin(base, target) {
@@ -43,15 +49,36 @@ function safeJoin(base, target) {
 
 app.post('/projects/create', async (req, res) => {
   try {
+    return res.status(400).json({ error: 'use authenticated endpoint /projects/create-auth' });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/projects/create-auth', authMiddleware, async (req,res)=>{
+  try{
     const { name } = req.body;
-    if (!name) return res.status(400).json({ error: 'name required' });
+    if(!name) return res.status(400).json({ error: 'name required' });
     const dir = safeJoin(STORAGE, name);
     await fsp.mkdir(dir, { recursive: true });
-    res.json({ ok: true, path: `/projects/${name}` });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+    const projects = await readProjects();
+    projects[name] = { owner: req.user.username, createdAt: Date.now() };
+    await writeProjects(projects);
+    res.json({ ok:true, path:`/projects/${name}` });
+  }catch(err){ res.status(500).json({ error: err.message }); }
 });
+
+// auth middleware to protect project routes
+function authMiddleware(req, res, next) {
+  const auth = req.headers.authorization || req.headers.Authorization;
+  if (!auth || !auth.startsWith('Bearer ')) return res.status(401).json({ error: 'missing token' });
+  const token = auth.slice(7);
+  try {
+    const data = jwt.verify(token, JWT_SECRET);
+    req.user = data;
+    return next();
+  } catch (e) {
+    return res.status(401).json({ error: 'invalid token' });
+  }
+}
 
 // --- AUTH endpoints ---
 app.post('/auth/register', async (req, res) => {
@@ -94,7 +121,47 @@ app.get('/auth/help', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.post('/projects/:name/upload-zip', upload.single('zip'), async (req, res) => {
+// --- Password reset (prototype: code-based) ---
+function makeResetCode() {
+  return Math.floor(100000 + Math.random() * 900000).toString();
+}
+
+app.post('/auth/request-reset', async (req, res) => {
+  try {
+    const { username } = req.body;
+    if (!username) return res.status(400).json({ error: 'username required' });
+    const users = await readUsers();
+    const u = users[username];
+    if (!u) return res.status(404).json({ error: 'user not found' });
+    const code = makeResetCode();
+    const expiresAt = Date.now() + 15 * 60 * 1000; // 15 minutes
+    u.resetCode = code;
+    u.resetExpires = expiresAt;
+    await writeUsers(users);
+    // In a real app we would email the code. For prototype we return it in the response.
+    res.json({ ok: true, resetCode: code, expiresAt });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/auth/reset', async (req, res) => {
+  try {
+    const { username, code, newPassword } = req.body;
+    if (!username || !code || !newPassword) return res.status(400).json({ error: 'username, code and newPassword required' });
+    const users = await readUsers();
+    const u = users[username];
+    if (!u) return res.status(404).json({ error: 'user not found' });
+    if (!u.resetCode || !u.resetExpires) return res.status(400).json({ error: 'no reset requested' });
+    if (Date.now() > u.resetExpires) return res.status(400).json({ error: 'code expired' });
+    if (u.resetCode !== code) return res.status(400).json({ error: 'invalid code' });
+    const hash = await bcrypt.hash(newPassword, 10);
+    u.passwordHash = hash;
+    delete u.resetCode; delete u.resetExpires;
+    await writeUsers(users);
+    res.json({ ok: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/projects/:name/upload-zip', authMiddleware, ownerMiddleware, upload.single('zip'), async (req, res) => {
   try {
     const name = req.params.name;
     const dir = safeJoin(STORAGE, name);
@@ -111,6 +178,19 @@ app.post('/projects/:name/upload-zip', upload.single('zip'), async (req, res) =>
     res.status(500).json({ error: err.message });
   }
 });
+
+// owner check middleware
+async function ownerMiddleware(req,res,next){
+  try{
+    const name = req.params.name || req.body.name;
+    if(!name) return res.status(400).json({ error: 'project name required' });
+    const projects = await readProjects();
+    const p = projects[name];
+    if(!p) return res.status(404).json({ error: 'project not found' });
+    if(p.owner !== req.user.username) return res.status(403).json({ error: 'not project owner' });
+    return next();
+  }catch(e){ return res.status(500).json({ error: e.message }); }
+}
 
 async function listFilesRecursive(rootDir) {
   const results = [];
@@ -131,7 +211,7 @@ async function listFilesRecursive(rootDir) {
   return results;
 }
 
-app.get('/projects/:name/files', async (req, res) => {
+app.get('/projects/:name/files', authMiddleware, ownerMiddleware, async (req, res) => {
   try {
     const name = req.params.name;
     const dir = safeJoin(STORAGE, name);
@@ -143,7 +223,7 @@ app.get('/projects/:name/files', async (req, res) => {
   }
 });
 
-app.get('/projects/:name/file', async (req, res) => {
+app.get('/projects/:name/file', authMiddleware, ownerMiddleware, async (req, res) => {
   try {
     const name = req.params.name;
     const p = req.query.path;
@@ -158,7 +238,7 @@ app.get('/projects/:name/file', async (req, res) => {
   }
 });
 
-app.post('/projects/:name/save-file', async (req, res) => {
+app.post('/projects/:name/save-file', authMiddleware, ownerMiddleware, async (req, res) => {
   try {
     const name = req.params.name;
     const { path: relPath, content } = req.body;

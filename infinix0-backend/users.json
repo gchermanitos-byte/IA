@@ -1,1 +1,6 @@
-{}
+{
+  "tester": {
+    "passwordHash": "$2a$10$N/YzPaK9lriplZ69mddLs.x81bHgQlZarMcBD2nNK7DWlY6zR.8He",
+    "helpHint": "mi pista"
+  }
+}
