@@ -306,6 +306,12 @@ app.post('/lint', async (req, res) => {
 
 app.use('/static', express.static(STORAGE));
 
+// Servir frontend estático (interfaz) desde la carpeta infinix0-frontend
+const FRONTEND_DIR = path.join(__dirname, '..', 'infinix0-frontend');
+if (fs.existsSync(FRONTEND_DIR)) {
+  app.use('/', express.static(FRONTEND_DIR));
+}
+
 app.listen(PORT, () => {
   console.log(`Infinix0 backend listening on http://localhost:${PORT}`);
 });
